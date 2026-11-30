@@ -24,6 +24,36 @@ The shipped config also contains `90` for harpoon, `100` for KAZ, and `0` for sp
 These values are not an exhaustive validation enum.
 The loader accepts a `u32` without enforcing a behavior whitelist.
 
+## Multiple pellets and spread
+
+Two optional per-ammo fields turn any ammo into a shotgun:
+
+- `pellets` is the number of shells spawned by one trigger pull, which is also one round from the magazine.
+  Omit it or set `1` for a single shell; `0` is treated as one.
+- `spread` is the half-angle of the random direction deviation in radians, the same value the vanilla shell cases use (`0.05` for 37/57/100 mm, `0.02` for the remaining calibers).
+  Every pellet of one shot is deflected independently inside that cone.
+
+```json
+{
+  "item_name": "ITEM_AMMO_130MM",
+  "behavior": 20,
+  "pellets": 8,
+  "spread": 0.25
+}
+```
+
+- The pellets are the ammo's own shells: same behavior, speed, damage, tracer and projectile logic.
+  Pick a regular shell behavior (`5`, `10`, `15`, `20`, `25`, `30`, `40`) for a shotgun.
+  Rockets and canisters can repeat too, but only the plain shell cases take the spread argument.
+- One trigger pull still spends one round and one cooldown tick.
+- The extra pellets are silent, so one trigger pull still makes one bang.
+  Their muzzle flashes and recoil are not suppressed: a shotgun blast looks and kicks bigger.
+- `spread` alone works without `pellets`; it replaces the random deviation of a single shell.
+- Player and AI guns both use the pattern.
+- Values are taken as written; a non-finite spread keeps the vanilla value.
+  `0.25` rad is about 14 degrees off-axis, which already spreads a shotgun visibly.
+- An ammo also handled by a mod that replaces its shells (a hitscan mod, for example) ignores `pellets` and `spread`.
+
 ## Rocket firing sounds
 
 Cannon shells already take their firing sound from the ammo record.
