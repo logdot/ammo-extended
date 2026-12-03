@@ -41,6 +41,12 @@ type Load = unsafe extern "system" fn(*mut Gui);
 type Destroy = unsafe extern "system" fn(*mut Gui, u32) -> *mut c_void;
 type GetProfile = unsafe extern "system" fn() -> *mut Profile;
 type Quantity = unsafe extern "system" fn(*mut c_void, *const c_char) -> i32;
+type LayoutText = unsafe extern "system" fn(*mut Gui, *const EscadraString);
+type ResetGuiStrings = unsafe extern "system" fn(*mut Gui);
+
+// Box of the native `SUPPLIES_AMMO_ICON` tooltip child, as `Gui_BuildBuyAmmoPanel` passes it.
+const TOOLTIP_WIDTH: f32 = 85.0;
+const TOOLTIP_HEIGHT: f32 = 140.0;
 
 struct State {
     entries: Vec<Entry>,
@@ -51,6 +57,7 @@ struct State {
     get_profile: GetProfile,
     city_quantity: Quantity,
     player_quantity: Quantity,
+    reset_gui_strings: ResetGuiStrings,
     // Global locations are resolved once, then read at each shop construction.
     city: usize,
     width: usize,
@@ -83,6 +90,9 @@ pub unsafe fn patch(
         get_profile: std::mem::transmute::<usize, GetProfile>(module.resolve_rva(0x292a90)?),
         city_quantity: std::mem::transmute::<usize, Quantity>(module.resolve_rva(0xf0060)?),
         player_quantity: std::mem::transmute::<usize, Quantity>(module.resolve_rva(0x28c460)?),
+        reset_gui_strings: std::mem::transmute::<usize, ResetGuiStrings>(
+            module.resolve_rva(0x15cc30)?,
+        ),
         city: module.resolve_rva(0x3a11940)?,
         width: module.resolve_rva(0x3a158fc)?,
         height: module.resolve_rva(0x3a13e5c)?,
@@ -239,6 +249,15 @@ unsafe fn build(room: *mut Gui) {
         let vtable = (*button).base.base.base.base.vtable as *const usize;
         let load: Load = std::mem::transmute(*vtable.add(0x88 / 8));
         load(button);
+
+        // Native hover tooltip: the shelf markup with the city stock appended.
+        let markup = format!("{}{stock} ", entry.tooltip);
+        if !add_tooltip(state, button, &markup) {
+            log::warn!(
+                "Custom ammo {:?}: button created without its hover tooltip",
+                entry.item
+            );
+        }
         log::info!(
             "Created custom ammo button {:?}: city stock={}, player owned={}, button={:p}, parent={:p}, state={}, position=({}, {}), native size=({}, {}), stage={} (room stage={}), opacity={}, clickable={}, text={:?}, font={:?}",
             entry.item, stock, owned, button, (*button).base.base.master.target,
@@ -254,6 +273,81 @@ unsafe fn build(room: *mut Gui) {
         state.entries.len(),
     );
     // The displaced native room Relink call runs next, registering the new children too.
+}
+
+/// Adds the native hover tooltip under a custom ammo button.
+///
+/// This is the `SUPPLIES_AMMO_ICON` child that `Gui_BuildBuyAmmoPanel`
+/// (`0x1401cc2a0`) adds to a vanilla shelf panel.
+/// While the cursor is over an element named `SUPPLIES_AMMO`, the game raises
+/// the opacity of every child of that element, and it lowers it on leave.
+/// The button already carries that name, so the tooltip needs no hook.
+///
+/// # Safety
+/// `button` is a live custom ammo button on the game thread.
+unsafe fn add_tooltip(state: &State, button: *mut Gui, markup: &str) -> bool {
+    let memory = (state.allocate)(std::mem::size_of::<Gui>());
+    if memory.is_null() {
+        log::error!("Custom ammo tooltip allocation failed");
+        return false;
+    }
+
+    let tooltip = (state.construct)(memory, 0);
+    // Match native order: construct, attach, initialize, load. Parent owns the node.
+    let vtable = (*button).base.base.base.base.vtable as *const usize;
+    let add: Add = std::mem::transmute(*vtable.add(0x50 / 8));
+    if add(button.cast(), tooltip.cast(), std::ptr::null_mut(), 0) == 0 {
+        // Node::add rejects an already-owned node without taking ownership.
+        if (*tooltip).base.base.master.target.is_null() {
+            let vtable = (*tooltip).base.base.base.base.vtable as *const usize;
+            let destroy: Destroy = std::mem::transmute(*vtable);
+            destroy(tooltip, 1);
+        }
+
+        log::error!("Failed to attach a custom ammo tooltip to its button");
+        return false;
+    }
+
+    (state.initialize)(
+        tooltip,
+        c"SUPPLIES_AMMO_ICON".as_ptr(),
+        0.0,
+        0.0,
+        TOOLTIP_WIDTH,
+        TOOLTIP_HEIGHT,
+        c"".as_ptr(),
+        c"gui_std".as_ptr(),
+        c"gui_std_focus".as_ptr(),
+        c"gui_std_click".as_ptr(),
+        c"flash_large".as_ptr(),
+        1.0,
+    );
+
+    // Hidden until hover, and never a pick target of its own.
+    (*tooltip).base.focusable = 0;
+    (*tooltip).base.opacity = 0.0;
+    (*tooltip).base.mesh_render = 1;
+    (*tooltip).base.mesh_color = 0x7700_0000;
+
+    // The rich grid is the only text renderer here; `text` stays empty.
+    // `Gui_LayoutText` frees its input with the game's allocator, so the string is
+    // built with the game's own copy routine into a buffer that is never dropped.
+    let mut text = [0u8; std::mem::size_of::<EscadraString>()];
+    (state.copy_string)(
+        text.as_mut_ptr() as *mut EscadraString,
+        markup.as_ptr().cast(),
+        markup.len(),
+    );
+    let vtable = (*tooltip).base.base.base.base.vtable as *const usize;
+    let layout: LayoutText = std::mem::transmute(*vtable.add(0x2d8 / 8));
+    layout(tooltip, text.as_ptr() as *const EscadraString);
+
+    let vtable = (*tooltip).base.base.base.base.vtable as *const usize;
+    let load: Load = std::mem::transmute(*vtable.add(0x88 / 8));
+    load(tooltip);
+    // Native clears the skin names after loading the shelf tooltip.
+    (state.reset_gui_strings)(tooltip);
+    true
 }
 
 #[cfg(test)]
