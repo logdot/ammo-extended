@@ -334,6 +334,9 @@ unsafe fn add_tooltip(state: &State, button: *mut Gui, markup: &str) -> bool {
     let vtable = (*tooltip).base.base.base.base.vtable as *const usize;
     let layout: LayoutText = std::mem::transmute(*vtable.add(0x2d8 / 8));
     layout(tooltip, &text);
+    // `Gui_LayoutText` frees the input string with the game's allocator, so the
+    // Rust value must not free it again when it goes out of scope.
+    std::mem::forget(text);
 
     let vtable = (*tooltip).base.base.base.base.vtable as *const usize;
     let load: Load = std::mem::transmute(*vtable.add(0x88 / 8));
