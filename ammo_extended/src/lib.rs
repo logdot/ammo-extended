@@ -34,6 +34,7 @@ const TARGET_BUILD: &str = if cfg!(feature = "1_151") {
 
 // Verified RVAs of the game's ammo record calls:
 // [Ammo_DestroyRecord, VectorAmmo_GrowInsert, CopyAmmoWithClear].
+// They are mapped for 1.163 only; a zero leaves the list to the previous behaviour.
 #[cfg(not(feature = "1_151"))]
 const AMMO_RECORD_CALLS: [usize; 3] = [0x1a5ad0, 0x19a380, 0x289080];
 #[cfg(feature = "1_151")]
@@ -145,7 +146,7 @@ unsafe fn attach() -> bool {
         .ok();
 
     if let Some(config) = conf_ammos {
-        let conf_ammos = config.ammos;
+        let mut conf_ammos = config.ammos;
 
         // The shop compares configured names with the vanilla table, so it runs first.
         #[cfg(all(not(feature = "1_151"), target_os = "windows"))]
@@ -154,28 +155,35 @@ unsafe fn attach() -> bool {
             return false;
         }
 
-        if AMMO_RECORD_CALLS.contains(&0) {
-            error!(
-                "Ammo record calls are not mapped for this build; leaving the ammo list untouched"
-            );
-            return false;
-        }
-        let [destroy, insert, copy] = match AMMO_RECORD_CALLS.map(|rva| module.resolve_rva(rva)) {
-            [Ok(destroy), Ok(insert), Ok(copy)] => [destroy, insert, copy],
-            [..] => {
-                error!("Failed to locate the ammo record calls");
-                return false;
-            }
-        };
-        debug!("Refilling the ammo list through the game's record calls");
-        refill_ammo_list(ammo_list_begin, &conf_ammos, destroy, insert, copy);
+        // A zero in the table means the record calls are not mapped for this build.
+        let mapped = !AMMO_RECORD_CALLS.contains(&0);
+        if mapped {
+            let [destroy, insert, copy] = match AMMO_RECORD_CALLS.map(|rva| module.resolve_rva(rva))
+            {
+                [Ok(destroy), Ok(insert), Ok(copy)] => [destroy, insert, copy],
+                [..] => {
+                    error!("Failed to locate the ammo record calls");
+                    return false;
+                }
+            };
+            debug!("Refilling the ammo list through the game's record calls");
+            refill_ammo_list(ammo_list_begin, &conf_ammos, destroy, insert, copy);
 
-        // Shrapnel settings are keyed by record address, so they key into the rebuilt table.
-        let native_ammos = slice::from_raw_parts(*ammo_list_begin, conf_ammos.len());
-        if shrapnel::configure(native_ammos, &config.shrapnel) {
-            if let Err(err) = shrapnel::patch(&mut patches, module) {
-                error!("Failed to prepare shrapnel patches: {err}");
-                return false;
+            // Shrapnel settings are keyed by record address, so they key into the rebuilt table.
+            let native_ammos = slice::from_raw_parts(*ammo_list_begin, conf_ammos.len());
+            if shrapnel::configure(native_ammos, &config.shrapnel) {
+                if let Err(err) = shrapnel::patch(&mut patches, module) {
+                    error!("Failed to prepare shrapnel patches: {err}");
+                    return false;
+                }
+            }
+        } else {
+            warn!("Ammo record calls are not mapped for this build; handing the configured list to the game");
+            if shrapnel::configure(&conf_ammos, &config.shrapnel) {
+                if let Err(err) = shrapnel::patch(&mut patches, module) {
+                    error!("Failed to prepare shrapnel patches: {err}");
+                    return false;
+                }
             }
         }
 
@@ -184,7 +192,15 @@ unsafe fn attach() -> bool {
             return false;
         }
 
-        debug!("New ammo list set in the game's own storage");
+        if mapped {
+            debug!("New ammo list set in the game's own storage");
+        } else {
+            // Previous behaviour: the game reads the configured buffer directly.
+            *ammo_list_begin = conf_ammos.as_mut_ptr();
+            *ammo_list_begin.add(1) = conf_ammos.as_mut_ptr().add(conf_ammos.len());
+            std::mem::forget(conf_ammos);
+            debug!("New ammo list set");
+        }
 
         debug!(
             "Ammo patches installed (custom shop on 1.163; shrapnel hooks only when configured)"
@@ -225,17 +241,21 @@ unsafe fn refill_ammo_list(
     for ammo in ammos {
         // Same choice as DefineAmmos: grow only when the block is full.
         let end = *header.add(1);
-        let record = if end == *header.add(2) {
-            insert(header, end, ammo)
+        if end == *header.add(2) {
+            insert(header, end, ammo);
         } else {
             copy(end, ammo);
             *header.add(1) = end.add(1);
-            end
-        };
-        // The game's copy skips the fields it treats as padding; the config stores data in them.
-        (*record).padding_4h = ammo.padding_4h;
-        (*record).padding_cch = ammo.padding_cch;
-        (*record).aircraft_strength_contribution = ammo.aircraft_strength_contribution;
+        }
+    }
+    // The game's copy skips the fields it treats as padding, and the config stores
+    // data in them. A growth moves the earlier records through the same copy, so
+    // they are restored on every record once the table is complete.
+    let records = slice::from_raw_parts_mut(*header, ammos.len());
+    for (record, ammo) in records.iter_mut().zip(ammos) {
+        record.padding_4h = ammo.padding_4h;
+        record.padding_cch = ammo.padding_cch;
+        record.aircraft_strength_contribution = ammo.aircraft_strength_contribution;
     }
 }
 
