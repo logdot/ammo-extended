@@ -1,11 +1,14 @@
 //! Platform-independent shop entry selection, safety checks, and grid layout.
 
-use crate::Ammo;
+use crate::{config::Placement, Ammo};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 
 #[derive(Debug)]
 pub(super) struct Entry {
+    /// Index in the configured table, used to attach the matching placement.
+    pub(super) index: usize,
+    pub(super) placement: Option<Placement>,
     pub(super) item: CString,
     pub(super) title: String,
     pub(super) price: i32,
@@ -54,9 +57,23 @@ pub(super) fn entries(vanilla: &[Ammo], configured: &[Ammo]) -> Vec<Entry> {
                 ammo.milimeterage.get_string(),
                 ammo.sign_ammo.get_string(),
             );
-            Some(Entry { item, title: plain_title(title), price: ammo.shop_price, tooltip })
+            Some(Entry {
+                index,
+                placement: None,
+                item,
+                title: plain_title(title),
+                price: ammo.shop_price,
+                tooltip,
+            })
         })
         .collect()
+}
+
+/// Attach the user's optional shelf placement to the matching entries.
+pub(super) fn apply_placements(entries: &mut [Entry], placements: &[Option<Placement>]) {
+    for entry in entries {
+        entry.placement = placements.get(entry.index).cloned().flatten();
+    }
 }
 
 fn plain_title(title: &str) -> String {

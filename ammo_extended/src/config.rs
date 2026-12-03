@@ -5,6 +5,27 @@ use crate::{shrapnel::Settings, Ammo};
 pub struct Config {
     pub ammos: Vec<Ammo>,
     pub shrapnel: Vec<Settings>,
+    /// Optional shelf placement per ammo; `None` keeps the grid row.
+    pub placements: Vec<Option<Placement>>,
+}
+
+/// User-selected shelf placement for a custom ammo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    /// Panel position in room units, relative to the supplies-room back.
+    pub position: [f32; 2],
+    /// Depth used as the panel scale: 1.8 back, 1.4 mid, 1.0 front.
+    pub depth: f32,
+    /// Shelf art animation name; `None` uses the shared default crate.
+    pub art: Option<String>,
+}
+
+fn depth_for(name: Option<&str>) -> f32 {
+    match name.map(str::to_ascii_lowercase).as_deref() {
+        Some("mid") => 1.4,
+        Some("front") => 1.0,
+        _ => 1.8,
+    }
 }
 
 #[cfg(feature = "1_151")]
@@ -29,6 +50,15 @@ struct ConfigAmmo<T = Ammo> {
     shrapnel_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shrapnel_fuse_time: Option<f32>,
+    /// Optional shelf placement: room units. Absent keeps the grid row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shop_position: Option<[f32; 2]>,
+    /// "back" (1.8), "mid" (1.4) or "front" (1.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shop_depth: Option<String>,
+    /// Shelf art animation name; defaults to the shared crate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shop_art: Option<String>,
     #[cfg(feature = "1_151")]
     #[serde(default = "default_missile_lifespan")]
     lifespan: f32,
@@ -90,6 +120,9 @@ impl<'a> From<&'a Ammo> for ConfigAmmo<&'a Ammo> {
             shrapnel_damage: None,
             shrapnel_count: None,
             shrapnel_fuse_time: None,
+            shop_position: None,
+            shop_depth: None,
+            shop_art: None,
             #[cfg(feature = "1_151")]
             lifespan: f32::from_bits(ammo.padding_164h),
             ammo,
@@ -101,15 +134,25 @@ pub fn parse(contents: &str) -> Result<Config, serde_json::Error> {
     let configs: Vec<ConfigAmmo> = serde_json::from_str(contents)?;
     let mut ammos = Vec::with_capacity(configs.len());
     let mut shrapnel = Vec::with_capacity(configs.len());
+    let mut placements = Vec::with_capacity(configs.len());
     for config in configs {
         shrapnel.push(Settings {
             damage: config.shrapnel_damage,
             count: config.shrapnel_count,
             fuse_time: config.shrapnel_fuse_time,
         });
+        placements.push(config.shop_position.map(|position| Placement {
+            position,
+            depth: depth_for(config.shop_depth.as_deref()),
+            art: config.shop_art.clone(),
+        }));
         ammos.push(Ammo::from(config));
     }
-    Ok(Config { ammos, shrapnel })
+    Ok(Config {
+        ammos,
+        shrapnel,
+        placements,
+    })
 }
 
 pub fn serialize(ammos: &[Ammo]) -> Result<String, serde_json::Error> {
