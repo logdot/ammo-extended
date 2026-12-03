@@ -144,7 +144,13 @@ unsafe fn attach() -> bool {
         }
 
         #[cfg(all(not(feature = "1_151"), target_os = "windows"))]
-        if let Err(err) = shop::patch(&mut patches, module, ammo_list, &conf_ammos) {
+        if let Err(err) = shop::patch(
+            &mut patches,
+            module,
+            ammo_list,
+            &conf_ammos,
+            &config.placements,
+        ) {
             error!("Failed to prepare custom ammo shop: {err}");
             return false;
         }

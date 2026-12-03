@@ -167,6 +167,7 @@ Its new config accepts optional `lifespan` for missile spawning only, defaulting
 The 1.163 build adds a simple custom-ammo button grid to the city's supplies shop.
 It starts at the top left and fills downward before moving to the next column.
 Buttons show the ammo name, unit price, and city stock.
+Each button also shows the game's native hover tooltip with the name lines, the calibre, the icon, and the city stock.
 
 Entries are detected automatically by comparing configured `item_name` values with the original game definitions.
 Keep identifiers unique and leave the undefined entry at index zero.
@@ -182,6 +183,29 @@ Preserve definition order when continuing a campaign; save compatibility after r
 The grid uses the game's standard button/font resources, not per-ammo sprites.
 It is rebuilt with the native shop after transactions.
 Space is bounded by the viewport, with the bottom exit area reserved; if entries do not fit, the mod logs a warning.
+
+### Placing custom ammo on the shelf
+
+A record with a `shop_position` is built as a room panel by the game's own shelf-panel builder instead of a grid row.
+`shop_position` is `[x, y]` in room units, relative to the supplies-room back.
+A record without `shop_position` keeps its grid row.
+`shop_depth` selects the painted layer the item sticks to: `back` (1.8, the vanilla shells), `mid` (1.4, the vanilla rockets) or `front` (1.0).
+It defaults to `back`, and any other text is read as `back`.
+The depth is also the panel scale, so the art is drawn at its natural size and the pick box follows the panel.
+`shop_art` names the animation used as the shelf sprite.
+The name is checked with the game's media loader before the panel is built; an unknown name falls back to the shared crate `supplies_FAB-100`.
+An empty `shop_art` means a hover-only item: nothing is drawn, and only the hover tooltip and the purchase window appear.
+A shelf item shows the same native tooltip as a vanilla crate and opens the same purchase window.
+The vanilla panels occupy roughly x -21..221 and y -36..59 in room units; keep custom items outside that area so they do not overlap.
+`shop_rarity` and `shop_ammount` are read when a city is generated, so an existing campaign needs a new city before it stocks a new record.
+
+The three fields are optional additions to an ammo record:
+
+```json
+"shop_position": [-40, 20],
+"shop_depth": "back",
+"shop_art": "supplies_130_AP"
+```
 
 ## Limitations
 
