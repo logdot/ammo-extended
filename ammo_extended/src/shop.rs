@@ -330,13 +330,17 @@ unsafe fn add_tooltip(state: &State, button: *mut Gui, markup: &str) -> bool {
     (*tooltip).base.mesh_color = 0x7700_0000;
 
     // The rich grid is the only text renderer here; `text` stays empty.
-    let text = EscadraString::from(markup);
+    // `Gui_LayoutText` frees its input with the game's allocator, so the string is
+    // built with the game's own copy routine into a buffer that is never dropped.
+    let mut text = [0u8; std::mem::size_of::<EscadraString>()];
+    (state.copy_string)(
+        text.as_mut_ptr() as *mut EscadraString,
+        markup.as_ptr().cast(),
+        markup.len(),
+    );
     let vtable = (*tooltip).base.base.base.base.vtable as *const usize;
     let layout: LayoutText = std::mem::transmute(*vtable.add(0x2d8 / 8));
-    layout(tooltip, &text);
-    // `Gui_LayoutText` frees the input string with the game's allocator, so the
-    // Rust value must not free it again when it goes out of scope.
-    std::mem::forget(text);
+    layout(tooltip, text.as_ptr() as *const EscadraString);
 
     let vtable = (*tooltip).base.base.base.base.vtable as *const usize;
     let load: Load = std::mem::transmute(*vtable.add(0x88 / 8));
