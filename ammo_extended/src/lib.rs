@@ -6,6 +6,7 @@ use highfleet::v1_151::Ammo;
 #[cfg(feature = "1_163")]
 use highfleet::v1_163::Ammo;
 
+use highfleet::general::CVec;
 #[cfg(not(any(feature = "1_151", feature = "1_163")))]
 use highfleet::v1_163::Ammo;
 use log::{debug, error, trace, warn};
@@ -24,7 +25,6 @@ patchy::export_patchy!();
 use patchy::{PatchSession, ProcessModule};
 use std::error::Error;
 use std::ffi::{c_char, CStr};
-use std::slice;
 
 const TARGET_BUILD: &str = if cfg!(feature = "1_151") {
     "Steam 1.151"
@@ -97,23 +97,20 @@ unsafe fn attach() -> bool {
     } else {
         0x3a13be0
     };
-    let ammo_list_begin = match module.resolve_rva(ammo_list_rva) {
-        Ok(address) => address as *mut *mut Ammo,
+    // The game's `std::vector<Ammo>`. highfleet-rs allocates in the game's block layout on the same
+    // CRT heap, so the table can be replaced from Rust and the game can still grow or free it.
+    let ammo_table = match module.resolve_rva(ammo_list_rva) {
+        Ok(address) => &mut *(address as *mut CVec<Ammo>),
         Err(err) => {
             error!("Failed to locate ammo list: {err}");
             return false;
         }
     };
-    debug!("Ammo list begin: {ammo_list_begin:#?}");
-
-    let ammo_list_end = ammo_list_begin.offset(1);
-    let ammo_list_length = (*ammo_list_end).offset_from(*ammo_list_begin) as usize;
-
-    let ammo_list = slice::from_raw_parts_mut(*ammo_list_begin, ammo_list_length);
+    debug!("Ammo list header: {:p}", ammo_table);
 
     if cfg!(debug_assertions) {
         // Seed mod-owned behavior from the vanilla spawning identifier before dumping config.
-        ammo_list.iter_mut().for_each(|ammo| {
+        ammo_table.as_mut_slice().iter_mut().for_each(|ammo| {
             ammo.padding_cch = ammo.caliber as u32;
             #[cfg(feature = "1_151")]
             {
@@ -122,7 +119,7 @@ unsafe fn attach() -> bool {
             }
         });
 
-        let string = config::serialize(ammo_list).unwrap();
+        let string = config::serialize(ammo_table.as_slice()).unwrap();
         trace!("{string}");
     }
 
@@ -135,8 +132,15 @@ unsafe fn attach() -> bool {
         .ok();
 
     if let Some(config) = conf_ammos {
-        let mut conf_ammos = config.ammos;
-        if shrapnel::configure(&conf_ammos, &config.shrapnel) {
+        let mut configured = CVec::empty();
+        configured.reserve(config.ammos.len());
+        for ammo in config.ammos {
+            configured.insert(ammo);
+        }
+
+        // Shrapnel settings are keyed by record address. Installing the table moves only its
+        // header, so these addresses stay valid until the game itself regrows the table.
+        if shrapnel::configure(configured.as_slice(), &config.shrapnel) {
             if let Err(err) = shrapnel::patch(&mut patches, module) {
                 error!("Failed to prepare shrapnel patches: {err}");
                 return false;
@@ -144,7 +148,12 @@ unsafe fn attach() -> bool {
         }
 
         #[cfg(all(not(feature = "1_151"), target_os = "windows"))]
-        if let Err(err) = shop::patch(&mut patches, module, ammo_list, &conf_ammos) {
+        if let Err(err) = shop::patch(
+            &mut patches,
+            module,
+            ammo_table.as_slice(),
+            configured.as_slice(),
+        ) {
             error!("Failed to prepare custom ammo shop: {err}");
             return false;
         }
@@ -154,14 +163,8 @@ unsafe fn attach() -> bool {
             return false;
         }
 
-        debug!("Dropping old ammo list");
-        ammo_list.iter().for_each(std::mem::drop);
-
-        *ammo_list_begin = conf_ammos.as_mut_ptr();
-
-        *ammo_list_end = (*ammo_list_begin).add(conf_ammos.len());
-
-        std::mem::forget(conf_ammos);
+        // Assigning destroys the vanilla records and frees their storage.
+        *ammo_table = configured;
         debug!("New ammo list set");
 
         debug!(
