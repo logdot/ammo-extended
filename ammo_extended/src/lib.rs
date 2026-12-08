@@ -138,10 +138,8 @@ unsafe fn attach() -> bool {
             configured.insert(ammo);
         }
 
-        // Shrapnel settings are keyed by record address. Installing the table moves only its
-        // header, so these addresses stay valid until the game itself regrows the table.
         if shrapnel::configure(configured.as_slice(), &config.shrapnel) {
-            if let Err(err) = shrapnel::patch(&mut patches, module) {
+            if let Err(err) = shrapnel::patch(&mut patches, module, ammo_table) {
                 error!("Failed to prepare shrapnel patches: {err}");
                 return false;
             }

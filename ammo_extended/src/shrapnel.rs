@@ -2,6 +2,7 @@
 //! no native Ammo or Body fields are repurposed.
 
 use crate::Ammo;
+use highfleet::general::CVec;
 #[cfg(feature = "1_151")]
 use highfleet::v1_151::Body;
 #[cfg(not(feature = "1_151"))]
@@ -22,14 +23,33 @@ pub struct Settings {
 
 #[derive(Default)]
 struct State {
+    /// Settings by record position in the ammo table, which survives the table moving.
     ammo: HashMap<usize, Settings>,
     bodies: HashMap<usize, Settings>,
 }
 
 impl State {
-    fn capture(&mut self, body: usize, ammo: usize) {
+    fn new(ammos: &[Ammo], settings: &[Settings]) -> Self {
+        assert_eq!(ammos.len(), settings.len());
+        let mut state = State::default();
+        for (index, (ammo, settings)) in ammos.iter().zip(settings).enumerate() {
+            if ammo.logic == 150 && *settings != Settings::default() {
+                if settings.count == Some(0) {
+                    log::warn!(
+                        "Ammo entry {index} (caliber {}) has shrapnel_count=0. This almost certainly will freeze or crash the game. Zero does not disable fragments.",
+                        ammo.caliber
+                    );
+                }
+                state.ammo.insert(index, *settings);
+            }
+        }
+        state
+    }
+
+    fn capture(&mut self, table: &CVec<Ammo>, body: usize, ammo: *const Ammo) {
         self.bodies.remove(&body);
-        if let Some(settings) = self.ammo.get(&ammo) {
+        let settings = table.index_of(ammo).and_then(|index| self.ammo.get(&index));
+        if let Some(settings) = settings {
             self.bodies.insert(body, *settings);
         }
     }
@@ -48,23 +68,10 @@ impl State {
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
-/// Called before installing the hooks. The ammo vector's allocation must remain
-/// at the same address for as long as the game uses it. Returns whether any
-/// logic-150 ammo needs the hooks.
+/// Called before installing the hooks with the records in their final table order.
+/// Returns whether any logic-150 ammo needs the hooks.
 pub fn configure(ammos: &[Ammo], settings: &[Settings]) -> bool {
-    assert_eq!(ammos.len(), settings.len());
-    let mut state = State::default();
-    for (index, (ammo, settings)) in ammos.iter().zip(settings).enumerate() {
-        if ammo.logic == 150 && *settings != Settings::default() {
-            if settings.count == Some(0) {
-                log::warn!(
-                    "Ammo entry {index} (caliber {}) has shrapnel_count=0. This almost certainly will freeze or crash the game. Zero does not disable fragments.",
-                    ammo.caliber
-                );
-            }
-            state.ammo.insert(ammo as *const Ammo as usize, *settings);
-        }
-    }
+    let state = State::new(ammos, settings);
     let enabled = !state.ammo.is_empty();
     *STATE
         .get_or_init(|| Mutex::new(State::default()))
@@ -79,8 +86,15 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> Option<T> {
         .map(|state| f(&mut state.lock().unwrap_or_else(|poison| poison.into_inner())))
 }
 
+/// The game's ammo table header, read on every capture because another mod regrowing the table moves its records.
+static TABLE: OnceLock<usize> = OnceLock::new();
+
 unsafe extern "C" fn capture(body: *mut Body, ammo: *const Ammo) {
-    with_state(|state| state.capture(body as usize, ammo as usize));
+    let Some(&table) = TABLE.get() else {
+        return;
+    };
+    let table = &*(table as *const CVec<Ammo>);
+    with_state(|state| state.capture(table, body as usize, ammo));
 }
 
 unsafe extern "C" fn forget(body: *mut Body) {
@@ -222,7 +236,15 @@ unsafe fn trampoline(site: &Site, detour: &DetourSite) -> Trampoline {
 
 /// # Safety
 /// Must run against the selected Steam executable before gameplay starts.
-pub unsafe fn patch(session: &mut PatchSession, module: ProcessModule) -> patchy::Result {
+/// `table` must be the game's ammo table header, which outlives the hooks.
+pub unsafe fn patch(
+    session: &mut PatchSession,
+    module: ProcessModule,
+    table: *const CVec<Ammo>,
+) -> patchy::Result {
+    // A second call keeps the first header; the game has only one ammo table.
+    let _ = TABLE.set(table as usize);
+
     for site in sites() {
         let address = module.resolve_rva(site.rva)?;
 
@@ -267,6 +289,31 @@ mod tests {
             std::ptr::addr_of_mut!((*pointer).sprites).write(highfleet::general::CVec::empty());
             body.assume_init()
         }
+    }
+
+    fn test_config() -> crate::config::Config {
+        #[cfg(feature = "1_151")]
+        let json = include_str!("../ammo_extended_1_151.json");
+        #[cfg(not(feature = "1_151"))]
+        let json = include_str!("../ammo_extended_1_163.json");
+        crate::config::parse(json).unwrap()
+    }
+
+    fn test_table() -> CVec<Ammo> {
+        table_of(test_config().ammos)
+    }
+
+    fn table_of(ammos: Vec<Ammo>) -> CVec<Ammo> {
+        let mut table = CVec::empty();
+        for ammo in ammos {
+            table.insert(ammo);
+        }
+        table
+    }
+
+    /// Address of the record at `index`, as the capture hook receives it.
+    fn record(table: &CVec<Ammo>, index: usize) -> *const Ammo {
+        &table.as_slice()[index]
     }
 
     fn body_bytes(body: &Body) -> Vec<u8> {
@@ -316,28 +363,26 @@ mod tests {
             count: None,
             fuse_time: None,
         };
+        let table = test_table();
         let mut state = State::default();
-        state.ammo.insert(10, a);
-        state.ammo.insert(20, b);
-        state.capture(100, 10);
-        state.capture(200, 20);
+        state.ammo.insert(0, a);
+        state.ammo.insert(1, b);
+        state.capture(&table, 100, record(&table, 0));
+        state.capture(&table, 200, record(&table, 1));
         assert_eq!(state.bodies.get(&100), Some(&a));
         assert_eq!(state.bodies.get(&200), Some(&b));
-        state.capture(100, 30);
+        state.capture(&table, 100, record(&table, 2));
         assert!(!state.bodies.contains_key(&100));
         state.forget(200);
         assert!(state.bodies.is_empty());
-        state.capture(200, 10);
+        state.capture(&table, 200, record(&table, 0));
         assert_eq!(state.bodies.get(&200), Some(&a));
     }
 
     #[test]
     fn hooks_are_needed_only_for_logic_150_ammo_with_overrides() {
-        #[cfg(feature = "1_151")]
-        let json = include_str!("../ammo_extended_1_151.json");
-        #[cfg(not(feature = "1_151"))]
-        let json = include_str!("../ammo_extended_1_163.json");
-        let mut config = crate::config::parse(json).unwrap();
+        let table = test_table();
+        let mut config = test_config();
         assert!(!configure(&config.ammos, &config.shrapnel));
         config.shrapnel[0].damage = Some(0.0);
         config.ammos[0].logic = 100;
@@ -345,9 +390,8 @@ mod tests {
         config.ammos[0].logic = 150;
         assert!(configure(&config.ammos, &config.shrapnel));
         with_state(|state| {
-            let ammo = &config.ammos[0] as *const Ammo as usize;
             assert_eq!(state.ammo.len(), 1);
-            state.capture(100, ammo);
+            state.capture(&table, 100, record(&table, 0));
             assert_eq!(state.bodies.get(&100), Some(&config.shrapnel[0]));
         });
         config.shrapnel[0] = Settings {
@@ -356,30 +400,45 @@ mod tests {
         };
         assert!(configure(&config.ammos, &config.shrapnel));
         with_state(|state| {
-            let ammo = &config.ammos[0] as *const Ammo as usize;
-            state.capture(100, ammo);
+            state.capture(&table, 100, record(&table, 0));
             assert_eq!(state.count(100, 10), 0);
         });
         configure(&[], &[]);
     }
 
     #[test]
+    fn settings_follow_their_record_when_the_table_regrows() {
+        let mut config = test_config();
+        config.ammos[1].logic = 150;
+        config.shrapnel[1].damage = Some(3.5);
+        let mut table = table_of(config.ammos);
+        let mut state = State::new(table.as_slice(), &config.shrapnel);
+
+        // Growing past capacity moves every record to a new block.
+        table.reserve(table.capacity() + 1);
+        state.capture(&table, 100, record(&table, 1));
+
+        assert_eq!(state.bodies.get(&100), Some(&config.shrapnel[1]));
+    }
+
+    #[test]
     fn fragment_counts_are_snapshotted_without_clamping_or_zero_handling() {
+        let table = test_table();
         let mut state = State::default();
         assert_eq!(state.count(100, 23), 23);
         for count in [0, 1, 10, 20, u32::MAX] {
             state.ammo.insert(
-                10,
+                0,
                 Settings {
                     count: Some(count),
                     ..Settings::default()
                 },
             );
-            state.capture(100, 10);
+            state.capture(&table, 100, record(&table, 0));
             assert_eq!(state.count(100, 23), count);
-            state.ammo.insert(10, Settings::default());
+            state.ammo.insert(0, Settings::default());
             assert_eq!(state.count(100, 23), count);
-            state.capture(100, 10);
+            state.capture(&table, 100, record(&table, 0));
             assert_eq!(state.count(100, 23), 23);
             state.forget(100);
             assert_eq!(state.count(100, 23), 23);
