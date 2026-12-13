@@ -1,10 +1,11 @@
-use crate::{shrapnel::Settings, Ammo};
+use crate::{shotgun::Settings as ShotgunSettings, shrapnel::Settings, Ammo};
 
 /// Native ammo and mod-only settings in matching config-file order.
-/// `shrapnel[i]` belongs to `ammos[i]`, independently of caliber or logic.
+/// `shrapnel[i]` and `pattern[i]` belong to `ammos[i]`, independently of caliber or logic.
 pub struct Config {
     pub ammos: Vec<Ammo>,
     pub shrapnel: Vec<Settings>,
+    pub pattern: Vec<ShotgunSettings>,
 }
 
 #[cfg(feature = "1_151")]
@@ -29,6 +30,12 @@ struct ConfigAmmo<T = Ammo> {
     shrapnel_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shrapnel_fuse_time: Option<f32>,
+    /// Shells spawned by one trigger pull. Omitted = one shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pellets: Option<u32>,
+    /// Half-angle of the random direction deviation in radians. Omitted = the vanilla `0.05` / `0.02`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spread: Option<f32>,
     #[cfg(feature = "1_151")]
     #[serde(default = "default_missile_lifespan")]
     lifespan: f32,
@@ -90,6 +97,8 @@ impl<'a> From<&'a Ammo> for ConfigAmmo<&'a Ammo> {
             shrapnel_damage: None,
             shrapnel_count: None,
             shrapnel_fuse_time: None,
+            pellets: None,
+            spread: None,
             #[cfg(feature = "1_151")]
             lifespan: f32::from_bits(ammo.padding_164h),
             ammo,
@@ -101,15 +110,24 @@ pub fn parse(contents: &str) -> Result<Config, serde_json::Error> {
     let configs: Vec<ConfigAmmo> = serde_json::from_str(contents)?;
     let mut ammos = Vec::with_capacity(configs.len());
     let mut shrapnel = Vec::with_capacity(configs.len());
+    let mut pattern = Vec::with_capacity(configs.len());
     for config in configs {
         shrapnel.push(Settings {
             damage: config.shrapnel_damage,
             count: config.shrapnel_count,
             fuse_time: config.shrapnel_fuse_time,
         });
+        pattern.push(ShotgunSettings {
+            pellets: config.pellets,
+            spread: config.spread,
+        });
         ammos.push(Ammo::from(config));
     }
-    Ok(Config { ammos, shrapnel })
+    Ok(Config {
+        ammos,
+        shrapnel,
+        pattern,
+    })
 }
 
 pub fn serialize(ammos: &[Ammo]) -> Result<String, serde_json::Error> {
@@ -125,20 +143,24 @@ mod tests {
     fn serialize_with_settings(
         ammos: &[Ammo],
         settings: &[Settings],
+        pattern: &[ShotgunSettings],
     ) -> Result<String, serde_json::Error> {
-        if ammos.len() != settings.len() {
+        if ammos.len() != settings.len() || ammos.len() != pattern.len() {
             return Err(serde::ser::Error::custom(
-                "ammo and shrapnel settings lengths differ",
+                "ammo, shrapnel and pattern settings lengths differ",
             ));
         }
         let configs: Vec<_> = ammos
             .iter()
             .zip(settings)
-            .map(|(ammo, settings)| {
+            .zip(pattern)
+            .map(|((ammo, settings), pattern)| {
                 let mut config = ConfigAmmo::from(ammo);
                 config.shrapnel_damage = settings.damage;
                 config.shrapnel_count = settings.count;
                 config.shrapnel_fuse_time = settings.fuse_time;
+                config.pellets = pattern.pellets;
+                config.spread = pattern.spread;
                 config
             })
             .collect();
@@ -163,7 +185,8 @@ mod tests {
             .shrapnel
             .iter()
             .all(|settings| *settings == Settings::default()));
-        let json = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+        let json =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.pattern).unwrap();
         assert!(!json.contains("shrapnel_damage"));
         assert!(!json.contains("shrapnel_count"));
         assert!(!json.contains("shrapnel_fuse_time"));
@@ -214,7 +237,8 @@ mod tests {
         assert!(config.shrapnel[3..]
             .iter()
             .all(|settings| *settings == Settings::default()));
-        let serialized = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.pattern).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&serialized).unwrap(),
             json
@@ -259,7 +283,8 @@ mod tests {
                 serde_json::to_value(&config.ammos).unwrap(),
                 serde_json::to_value(&original_ammos).unwrap()
             );
-            let serialized = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+            let serialized =
+                serialize_with_settings(&config.ammos, &config.shrapnel, &config.pattern).unwrap();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&serialized).unwrap(),
                 json
@@ -338,21 +363,25 @@ mod tests {
         json[0]["shrapnel_fuse_time"] = serde_json::Value::Null;
         let config = super::parse(&json.to_string()).unwrap();
         assert_eq!(config.shrapnel[0], Settings::default());
-        let serialized = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.pattern).unwrap();
         assert!(!serialized.contains("shrapnel_count"));
     }
 
     #[test]
     fn serialization_rejects_misalignment_but_does_not_validate_float_values() {
         let mut config = super::parse(CONFIG).unwrap();
-        assert!(serialize_with_settings(&config.ammos, &config.shrapnel[1..]).is_err());
+        assert!(
+            serialize_with_settings(&config.ammos, &config.shrapnel[1..], &config.pattern).is_err()
+        );
         for value in [-1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
             config.shrapnel[0] = Settings {
                 damage: Some(value),
                 count: None,
                 fuse_time: Some(value),
             };
-            let json = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+            let json =
+                serialize_with_settings(&config.ammos, &config.shrapnel, &config.pattern).unwrap();
             let json: serde_json::Value = serde_json::from_str(&json).unwrap();
             // serde_json represents non-finite floats as null, not JSON numbers.
             let expected = if value.is_finite() {
@@ -554,5 +583,108 @@ mod tests {
                 .unwrap();
         let expected: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn shotgun_overrides_are_optional_independent_and_round_trip() {
+        let original = parse(CONFIG).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+        json[0]["pellets"] = 8.into();
+        json[1]["spread"] = 0.25.into();
+        json[2]["pellets"] = 0.into();
+        let config = super::parse(&json.to_string()).unwrap();
+        assert_eq!(config.pattern.len(), config.ammos.len());
+        assert_eq!(
+            config.pattern[0],
+            ShotgunSettings {
+                pellets: Some(8),
+                spread: None,
+            }
+        );
+        assert_eq!(
+            config.pattern[1],
+            ShotgunSettings {
+                pellets: None,
+                spread: Some(0.25),
+            }
+        );
+        assert_eq!(
+            config.pattern[2],
+            ShotgunSettings {
+                pellets: Some(0),
+                spread: None,
+            }
+        );
+        assert_eq!(config.pattern[3], ShotgunSettings::default());
+        // The native ammo records must be byte-for-byte unchanged.
+        for index in [0, 1, 2] {
+            assert_eq!(
+                serde_json::to_value(&config.ammos[index]).unwrap(),
+                serde_json::to_value(&original[index]).unwrap()
+            );
+        }
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.pattern).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&serialized).unwrap(),
+            json
+        );
+        // The debug dump exposes only native fields.
+        let dump = serialize(&config.ammos).unwrap();
+        assert!(!dump.contains("pellets"));
+        assert!(!dump.contains("spread"));
+    }
+
+    #[test]
+    fn shipped_config_has_no_shotgun_overrides() {
+        let config = super::parse(CONFIG).unwrap();
+        assert!(config
+            .pattern
+            .iter()
+            .all(|settings| *settings == ShotgunSettings::default()));
+    }
+
+    #[test]
+    fn pellets_use_normal_u32_deserialization() {
+        let original: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+        for value in [
+            "-1",
+            "4294967296",
+            "1.5",
+            "1.0",
+            "\"10\"",
+            "true",
+            "[]",
+            "{}",
+        ] {
+            let mut json = original.clone();
+            json[0]["pellets"] = "REPLACE_VALUE".into();
+            let text = json.to_string().replace("\"REPLACE_VALUE\"", value);
+            assert!(super::parse(&text).is_err(), "accepted pellets={value}");
+        }
+        let mut json = original;
+        json[0]["pellets"] = u32::MAX.into();
+        assert_eq!(
+            super::parse(&json.to_string()).unwrap().pattern[0].pellets,
+            Some(u32::MAX)
+        );
+    }
+
+    #[test]
+    fn accepts_non_finite_spread_bits_and_rejects_non_numbers() {
+        let original: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+        for (text, expected) in [("1e39", f32::INFINITY), ("-1e39", f32::NEG_INFINITY)] {
+            let mut json = original.clone();
+            json[0]["spread"] = "REPLACE_VALUE".into();
+            let text = json.to_string().replace("\"REPLACE_VALUE\"", text);
+            let config = super::parse(&text).unwrap();
+            assert_eq!(config.pattern[0].spread, Some(expected));
+        }
+        for value in ["1e400", "\"NaN\"", "\"Infinity\"", "true", "[]", "{}"] {
+            let mut json = original.clone();
+            json[0]["spread"] = "REPLACE_VALUE".into();
+            let text = json.to_string().replace("\"REPLACE_VALUE\"", value);
+            assert!(super::parse(&text).is_err(), "accepted spread={value}");
+        }
     }
 }

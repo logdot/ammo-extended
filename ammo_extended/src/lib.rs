@@ -17,6 +17,7 @@ mod rocket_sound;
 mod rocket_speed;
 #[cfg(not(feature = "1_151"))]
 mod shop;
+mod shotgun;
 mod shrapnel;
 
 highfleet_mod_api::export_logger!();
@@ -142,6 +143,15 @@ unsafe fn attach() -> bool {
             if let Err(err) = shrapnel::patch(&mut patches, module, ammo_table) {
                 error!("Failed to prepare shrapnel patches: {err}");
                 return false;
+            }
+        }
+
+        // A failure to prepare the shot-pattern hooks is logged and leaves the
+        // ammo table and the rest of the session intact.
+        let pattern = shotgun::configure(&conf_ammos, &config.pattern);
+        if pattern.any() {
+            if let Err(err) = unsafe { shotgun::patch(&mut patches, module, pattern) } {
+                warn!("Shot pattern hooks skipped; pellets/spread stay vanilla: {err}");
             }
         }
 
