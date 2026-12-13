@@ -9,6 +9,8 @@ pub(super) struct Entry {
     pub(super) item: CString,
     pub(super) title: String,
     pub(super) price: i32,
+    /// Rich text before the stock count, in the layout of `Gui_BuildBuyAmmoPanel`.
+    pub(super) tooltip: String,
 }
 
 pub(super) fn entries(vanilla: &[Ammo], configured: &[Ammo]) -> Vec<Entry> {
@@ -45,7 +47,14 @@ pub(super) fn entries(vanilla: &[Ammo], configured: &[Ammo]) -> Vec<Entry> {
 
             let title = format!("{} {}", ammo.milimeterage.get_string(), ammo.display_name.get_string());
             let title = if title.trim().is_empty() { name } else { title.trim() };
-            Some(Entry { item, title: plain_title(title), price: ammo.shop_price })
+            // Config text is rich text here, as in a vanilla record: `@` breaks the line.
+            let tooltip = format!(
+                "@10{{font=flash_large}}{{color=4293514025}}{{align=2}}{}@00{}@5 {{animation={}}} @ ",
+                ammo.display_name2.get_string(),
+                ammo.milimeterage.get_string(),
+                ammo.sign_ammo.get_string(),
+            );
+            Some(Entry { item, title: plain_title(title), price: ammo.shop_price, tooltip })
         })
         .collect()
 }
@@ -188,6 +197,17 @@ mod tests {
         );
         assert_eq!(result[0].title, "37mm Custom AP");
         assert_eq!(result[0].price, 50);
+    }
+
+    #[test]
+    fn entries_build_the_native_tooltip_markup_before_the_stock_count() {
+        let mut configured = fixture();
+        configured.push(custom("CUSTOM_A", 75));
+        let result = entries(&fixture(), &configured);
+        assert_eq!(
+            result[0].tooltip,
+            "@10{font=flash_large}{color=4293514025}{align=2}HIGH@EXPLOSIVE@0037mm@5 {animation=sign_ammo_unset} @ "
+        );
     }
 
     #[test]

@@ -167,6 +167,7 @@ Its new config accepts optional `lifespan` for missile spawning only, defaulting
 The 1.163 build adds a simple custom-ammo button grid to the city's supplies shop.
 It starts at the top left and fills downward before moving to the next column.
 Buttons show the ammo name, unit price, and city stock.
+Each button also shows the game's native hover tooltip with the name lines, the calibre, the icon, and the city stock.
 
 Entries are detected automatically by comparing configured `item_name` values with the original game definitions.
 Keep identifiers unique and leave the undefined entry at index zero.
