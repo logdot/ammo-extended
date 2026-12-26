@@ -15,6 +15,7 @@ mod config;
 mod missile_ttl;
 mod rocket_sound;
 mod rocket_speed;
+mod shell_body;
 #[cfg(not(feature = "1_151"))]
 mod shop;
 mod shrapnel;
@@ -136,6 +137,16 @@ unsafe fn attach() -> bool {
         configured.reserve(config.ammos.len());
         for ammo in config.ammos {
             configured.insert(ammo);
+        }
+
+        let shell = shell_body::configure(configured.as_slice(), &config.shell);
+        if shell.any() {
+            if let Err(err) = unsafe {
+                shell_body::patch(&mut patches, module, ammo_table as *const CVec<Ammo>, shell)
+            } {
+                error!("Failed to prepare shell health/mass patches: {err}");
+                return false;
+            }
         }
 
         if shrapnel::configure(configured.as_slice(), &config.shrapnel) {

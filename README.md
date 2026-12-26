@@ -60,6 +60,31 @@ A 220 mm rocket with `"speed": 150.0` leaves the tube at 150 units/second before
 - Behavior `54` (the 300 mm rocket, logic `132`) is **not** affected.
   Vanilla logic 132 replaces the velocity with its master body's velocity on the first tick, which would discard a launch speed.
 
+## Shell health and mass
+
+Two optional per-ammo fields override the hit points and mass of plain cannon and harpoon shells:
+
+- `health` sets both the shell body's health and maximum health.
+  Omit it to keep the vanilla **1.0**.
+- `mass` sets the shell body's mass in game units.
+  Omit it to keep the behavior's vanilla mass (37 mm `0.95`, 57 mm `3.6`, 100 mm `15.9`, 130 mm `31.7`, 180 mm `85.6`, 203 mm `114`).
+  The value is converted to shape density before the body is created, so recoil momentum, the `25 * mass` detonation-arming threshold and `Body::mass` all match the configured value.
+
+```json
+{
+  "item_name": "ITEM_AMMO_100MM",
+  "health": 5.0,
+  "mass": 40.0
+}
+```
+
+- The fields apply to plain shell behaviors `5`, `10`, `15`, `20`, `25`, `30` and `40`, plus behavior `90` (harpoon) on Steam 1.163; Steam 1.151 has no behavior `90`.
+- All logic variants of those behaviors (`_AP`, `_PROXY`, `_LG`, `_INC`) use the same shell path and honor the fields.
+- Values are taken as written, except `mass` must be finite and positive; an invalid value logs a warning and keeps vanilla for that field.
+- Other behaviors (rockets, canisters, bombs) ignore both fields with a log warning.
+- Steam 1.163 and Steam 1.151 are both supported.
+- `hp` and `shell_health` are accepted as aliases for `health`; `weight` and `shell_mass` are accepted as aliases for `mass`.
+
 ## Shrapnel count, damage and fuse time
 
 Each ammo entry accepts three independent optional overrides for shrapnel projectiles (`logic: 150`):

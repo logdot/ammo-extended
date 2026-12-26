@@ -1,10 +1,11 @@
-use crate::{shrapnel::Settings, Ammo};
+use crate::{shell_body::Settings as ShellSettings, shrapnel::Settings, Ammo};
 
 /// Native ammo and mod-only settings in matching config-file order.
-/// `shrapnel[i]` belongs to `ammos[i]`, independently of caliber or logic.
+/// `shrapnel[i]` and `shell[i]` belong to `ammos[i]`, independently of caliber or logic.
 pub struct Config {
     pub ammos: Vec<Ammo>,
     pub shrapnel: Vec<Settings>,
+    pub shell: Vec<ShellSettings>,
 }
 
 #[cfg(feature = "1_151")]
@@ -29,6 +30,22 @@ struct ConfigAmmo<T = Ammo> {
     shrapnel_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shrapnel_fuse_time: Option<f32>,
+    /// Shell body hit points (`Body::health` / `health_max`). Omitted = vanilla 1.0.
+    #[serde(
+        default,
+        alias = "hp",
+        alias = "shell_health",
+        skip_serializing_if = "Option::is_none"
+    )]
+    health: Option<f32>,
+    /// Shell body mass in game units. Omitted = the behavior's vanilla mass.
+    #[serde(
+        default,
+        alias = "weight",
+        alias = "shell_mass",
+        skip_serializing_if = "Option::is_none"
+    )]
+    mass: Option<f32>,
     #[cfg(feature = "1_151")]
     #[serde(default = "default_missile_lifespan")]
     lifespan: f32,
@@ -90,6 +107,8 @@ impl<'a> From<&'a Ammo> for ConfigAmmo<&'a Ammo> {
             shrapnel_damage: None,
             shrapnel_count: None,
             shrapnel_fuse_time: None,
+            health: None,
+            mass: None,
             #[cfg(feature = "1_151")]
             lifespan: f32::from_bits(ammo.padding_164h),
             ammo,
@@ -101,15 +120,24 @@ pub fn parse(contents: &str) -> Result<Config, serde_json::Error> {
     let configs: Vec<ConfigAmmo> = serde_json::from_str(contents)?;
     let mut ammos = Vec::with_capacity(configs.len());
     let mut shrapnel = Vec::with_capacity(configs.len());
+    let mut shell = Vec::with_capacity(configs.len());
     for config in configs {
         shrapnel.push(Settings {
             damage: config.shrapnel_damage,
             count: config.shrapnel_count,
             fuse_time: config.shrapnel_fuse_time,
         });
+        shell.push(ShellSettings {
+            health: config.health,
+            mass: config.mass,
+        });
         ammos.push(Ammo::from(config));
     }
-    Ok(Config { ammos, shrapnel })
+    Ok(Config {
+        ammos,
+        shrapnel,
+        shell,
+    })
 }
 
 pub fn serialize(ammos: &[Ammo]) -> Result<String, serde_json::Error> {
@@ -125,20 +153,24 @@ mod tests {
     fn serialize_with_settings(
         ammos: &[Ammo],
         settings: &[Settings],
+        shell: &[ShellSettings],
     ) -> Result<String, serde_json::Error> {
-        if ammos.len() != settings.len() {
+        if ammos.len() != settings.len() || ammos.len() != shell.len() {
             return Err(serde::ser::Error::custom(
-                "ammo and shrapnel settings lengths differ",
+                "ammo, shrapnel and shell settings lengths differ",
             ));
         }
         let configs: Vec<_> = ammos
             .iter()
             .zip(settings)
-            .map(|(ammo, settings)| {
+            .zip(shell)
+            .map(|((ammo, settings), shell)| {
                 let mut config = ConfigAmmo::from(ammo);
                 config.shrapnel_damage = settings.damage;
                 config.shrapnel_count = settings.count;
                 config.shrapnel_fuse_time = settings.fuse_time;
+                config.health = shell.health;
+                config.mass = shell.mass;
                 config
             })
             .collect();
@@ -163,15 +195,106 @@ mod tests {
             .shrapnel
             .iter()
             .all(|settings| *settings == Settings::default()));
-        let json = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+        let json = serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
         assert!(!json.contains("shrapnel_damage"));
         assert!(!json.contains("shrapnel_count"));
         assert!(!json.contains("shrapnel_fuse_time"));
+        assert!(!json.contains("\"health\""));
+        assert!(!json.contains("\"mass\""));
         let expected: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&json).unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn shipped_config_has_no_shell_body_overrides() {
+        let config = super::parse(CONFIG).unwrap();
+        assert_eq!(config.shell.len(), config.ammos.len());
+        assert!(config
+            .shell
+            .iter()
+            .all(|settings| *settings == ShellSettings::default()));
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
+        assert!(!serialized.contains("\"health\""));
+        assert!(!serialized.contains("\"mass\""));
+    }
+
+    #[test]
+    fn shell_health_and_mass_overrides_are_optional_independent_and_round_trip() {
+        let original = parse(CONFIG).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+        json[1]["health"] = 5.0.into();
+        json[2]["mass"] = 60.0.into();
+        json[3]["health"] = 2.5.into();
+        json[3]["mass"] = 200.0.into();
+        let config = super::parse(&json.to_string()).unwrap();
+        assert_eq!(config.shell.len(), config.ammos.len());
+        assert_eq!(
+            config.shell[1],
+            ShellSettings {
+                health: Some(5.0),
+                mass: None,
+            }
+        );
+        assert_eq!(
+            config.shell[2],
+            ShellSettings {
+                health: None,
+                mass: Some(60.0),
+            }
+        );
+        assert_eq!(
+            config.shell[3],
+            ShellSettings {
+                health: Some(2.5),
+                mass: Some(200.0),
+            }
+        );
+        assert_eq!(config.shell[0], ShellSettings::default());
+        // The native ammo records must be byte-for-byte unchanged.
+        for index in [1, 2, 3] {
+            assert_eq!(
+                serde_json::to_value(&config.ammos[index]).unwrap(),
+                serde_json::to_value(&original[index]).unwrap()
+            );
+        }
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&serialized).unwrap(),
+            json
+        );
+        assert_eq!(super::parse(&serialized).unwrap().shell, config.shell);
+        // The debug dump exposes only native fields.
+        let dump = serialize(&config.ammos).unwrap();
+        assert!(!dump.contains("\"health\""));
+        assert!(!dump.contains("\"mass\""));
+    }
+
+    #[test]
+    fn shell_body_accepts_aliases_and_null_values() {
+        let mut json: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
+        json[0]["hp"] = 3.0.into();
+        json[1]["shell_health"] = 4.0.into();
+        json[2]["shell_mass"] = 12.5.into();
+        json[4]["weight"] = 33.0.into();
+        json[3]["health"] = serde_json::Value::Null;
+        json[3]["mass"] = serde_json::Value::Null;
+        let config = super::parse(&json.to_string()).unwrap();
+        assert_eq!(config.shell[0].health, Some(3.0));
+        assert_eq!(config.shell[1].health, Some(4.0));
+        assert_eq!(config.shell[2].mass, Some(12.5));
+        assert_eq!(config.shell[4].mass, Some(33.0));
+        assert_eq!(config.shell[3], ShellSettings::default());
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
+        assert!(!serialized.contains("\"hp\""));
+        assert!(!serialized.contains("\"shell_health\""));
+        assert!(!serialized.contains("\"shell_mass\""));
+        assert!(!serialized.contains("\"weight\""));
     }
 
     #[test]
@@ -214,7 +337,8 @@ mod tests {
         assert!(config.shrapnel[3..]
             .iter()
             .all(|settings| *settings == Settings::default()));
-        let serialized = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&serialized).unwrap(),
             json
@@ -259,7 +383,8 @@ mod tests {
                 serde_json::to_value(&config.ammos).unwrap(),
                 serde_json::to_value(&original_ammos).unwrap()
             );
-            let serialized = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+            let serialized =
+                serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&serialized).unwrap(),
                 json
@@ -338,21 +463,25 @@ mod tests {
         json[0]["shrapnel_fuse_time"] = serde_json::Value::Null;
         let config = super::parse(&json.to_string()).unwrap();
         assert_eq!(config.shrapnel[0], Settings::default());
-        let serialized = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+        let serialized =
+            serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
         assert!(!serialized.contains("shrapnel_count"));
     }
 
     #[test]
     fn serialization_rejects_misalignment_but_does_not_validate_float_values() {
         let mut config = super::parse(CONFIG).unwrap();
-        assert!(serialize_with_settings(&config.ammos, &config.shrapnel[1..]).is_err());
+        assert!(
+            serialize_with_settings(&config.ammos, &config.shrapnel[1..], &config.shell).is_err()
+        );
         for value in [-1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
             config.shrapnel[0] = Settings {
                 damage: Some(value),
                 count: None,
                 fuse_time: Some(value),
             };
-            let json = serialize_with_settings(&config.ammos, &config.shrapnel).unwrap();
+            let json =
+                serialize_with_settings(&config.ammos, &config.shrapnel, &config.shell).unwrap();
             let json: serde_json::Value = serde_json::from_str(&json).unwrap();
             // serde_json represents non-finite floats as null, not JSON numbers.
             let expected = if value.is_finite() {
