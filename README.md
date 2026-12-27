@@ -60,6 +60,35 @@ A 220 mm rocket with `"speed": 150.0` leaves the tube at 150 units/second before
 - Behavior `54` (the 300 mm rocket, logic `132`) is **not** affected.
   Vanilla logic 132 replaces the velocity with its master body's velocity on the first tick, which would discard a launch speed.
 
+## Impact shells
+
+A plain cannon shell whose ammo has `explosive_power: 0.0` is an impact shell:
+
+```json
+{
+  "item_name": "ITEM_AMMO_100MM",
+  "explosive_power": 0.0
+}
+```
+
+This is a partial entry; keep the other required ammo fields.
+
+- On a direct hit the shell disappears instead of staying alive and sliding on the target.
+- On a glancing hit the shell ricochets: its velocity reflects specularly about the contact normal at full speed, and the shell turns to face the reflected velocity.
+- A hit is direct when the incoming path is within 45 degrees of the surface normal; more glancing hits ricochet.
+- The shell reacts to every contact a plain shell collides with; there is no target filter.
+- Removal uses the vanilla projectile expiry path, so an impact shell spawns no blast, fragments or death effects.
+- Only plain shells with `logic: 100` are affected (the cannon shell behaviors `5`, `10`, `15`, `20`, `25`, `30` and `40`); rockets, proxy-fuzed, laser-guided and harpoon shells keep their own logic and are untouched.
+- Steam 1.163 and Steam 1.151 are both supported.
+
+## Tracer and flak thresholds
+
+The game lazily caches tracer size thresholds and the close-in flak threat threshold from the `explosive_power` of the vanilla `ITEM_AMMO_57MM`, `ITEM_AMMO_100MM`, `ITEM_AMMO_130MM`, `ITEM_AMMO_180MM` and `ITEM_AMMO_203MM` entries.
+Because this mod replaces the ammo table, editing one of those `explosive_power` values would otherwise change those shared thresholds for every projectile.
+For example, `ITEM_AMMO_100MM` with `explosive_power: 0.0` made every 37 mm tracer as wide as a 100 mm tracer.
+The mod writes the vanilla values into the cache globals at startup, so tracer sizing and flak targeting stay vanilla regardless of the configured `explosive_power` values.
+A shell's own tracer width and length still follow the vanilla `explosive_power + penetrative_power` rule, so a zero-explosive impact shell uses the smallest tracer class.
+
 ## Shrapnel count, damage and fuse time
 
 Each ammo entry accepts three independent optional overrides for shrapnel projectiles (`logic: 150`):

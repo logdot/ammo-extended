@@ -12,6 +12,8 @@ use highfleet::v1_163::Ammo;
 use log::{debug, error, trace, warn};
 
 mod config;
+mod engine_caches;
+mod impact_shell;
 mod missile_ttl;
 mod rocket_sound;
 mod rocket_speed;
@@ -81,6 +83,11 @@ unsafe fn attach() -> bool {
         }
     };
     // The Modloader only offers its shared Patchy service through `export_patchy!`.
+    // Pin the lazy tracer/flak threshold caches to vanilla values before the configured ammo table replaces the vanilla ammo records they read from.
+    if let Err(err) = unsafe { engine_caches::pin(module) } {
+        error!("Failed to pin vanilla tracer/flak threshold caches: {err}");
+        return false;
+    }
     let mut patches = match PatchSession::new() {
         Ok(session) => session,
         Err(err) => {
@@ -136,6 +143,12 @@ unsafe fn attach() -> bool {
         configured.reserve(config.ammos.len());
         for ammo in config.ammos {
             configured.insert(ammo);
+        }
+
+        // Zero-explosive plain shells become impact shells: they vanish on a direct hit and ricochet on a glancing hit.
+        if let Err(err) = unsafe { impact_shell::patch(&mut patches, module) } {
+            error!("Failed to prepare impact shell patches: {err}");
+            return false;
         }
 
         if shrapnel::configure(configured.as_slice(), &config.shrapnel) {
